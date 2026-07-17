@@ -8114,6 +8114,11 @@ private:
 
   static void LateTemplateParserCallback(void *P, LateParsedTemplate &LPT);
 
+  /// Late parse a C++ function in delayed parsing mode.
+  void ParseLateFunctionDef(LateParsedTemplate &LPT);
+
+  static void LateFunctionParserCallback(void *P, LateParsedTemplate &LPT);
+
   /// We've parsed something that could plausibly be intended to be a template
   /// name (\p LHS) followed by a '<' token, and the following code can't
   /// possibly be an expression. Determine if this is likely to be a template-id

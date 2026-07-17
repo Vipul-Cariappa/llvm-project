@@ -1351,10 +1351,18 @@ public:
   /// Callback to the parser to parse templated functions when needed.
   typedef void LateTemplateParserCB(void *P, LateParsedTemplate &LPT);
   LateTemplateParserCB *LateTemplateParser;
+  /// Callback to the parser to parse non-template functions when needed.
+  typedef void LateFunctionParserCB(void *P, LateParsedTemplate &LPT);
+  LateFunctionParserCB *LateFunctionParser;
   void *OpaqueParser;
 
   void SetLateTemplateParser(LateTemplateParserCB *LTP, void *P) {
     LateTemplateParser = LTP;
+    OpaqueParser = P;
+  }
+
+  void SetLateFunctionParser(LateFunctionParserCB *LFP, void *P) {
+    LateFunctionParser = LFP;
     OpaqueParser = P;
   }
 
@@ -12543,6 +12551,7 @@ public:
   void MarkAsLateParsedTemplate(FunctionDecl *FD, Decl *FnD,
                                 CachedTokens &Toks);
   void UnmarkAsLateParsedTemplate(FunctionDecl *FD);
+  bool ParseLateFunctionDefinition(FunctionDecl *FD);
   bool IsInsideALocalClassWithinATemplateFunction();
 
   /// We've found a use of a templated declaration that would trigger an
