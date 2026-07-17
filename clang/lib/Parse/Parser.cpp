@@ -15,6 +15,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/Expr.h"
 #include "clang/Basic/DiagnosticParse.h"
 #include "clang/Basic/StackExhaustionHandler.h"
 #include "clang/Basic/TokenKinds.h"
@@ -1235,51 +1236,56 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
         Diag(AL.getLoc(), diag::warn_attribute_on_function_definition) << AL;
   }
 
-  // In delayed template parsing mode, for function template we consume the
-  // tokens and store them for late parsing at the end of the translation unit.
+  MultiTemplateParamsArg TemplateParameterLists(
+      TemplateInfo.TemplateParams ? *TemplateInfo.TemplateParams
+                                  : MultiTemplateParamsArg{});
+
+  // Enter a scope for the function body.
+  ParseScope BodyScope(this, Scope::FnScope | Scope::DeclScope |
+                                 Scope::CompoundStmtScope);
+  Scope *ParentScope = getCurScope()->getParent();
+
+  D.setFunctionDefinitionKind(FunctionDefinitionKind::Definition);
+  Decl *FuncDecl = Actions.HandleDeclarator(ParentScope, D,
+                                      TemplateParameterLists);
+  D.complete(FuncDecl);
+  D.getMutableDeclSpec().abort();
+  
+  // In delayed template parsing mode, for function templates and internal
+  // linkage functions we consume the tokens and store them for late parsing.
+  bool CanDelayFunctionBody = Actions.canDelayFunctionBody(D);
+  bool IsDelayedTemplateFunction =
+      TemplateInfo.Kind == ParsedTemplateKind::Template && CanDelayFunctionBody;
+  bool ShouldProbeInternalLinkage =
+      !CurParsedObjCImpl &&
+      TemplateInfo.Kind == ParsedTemplateKind::NonTemplate &&
+      CanDelayFunctionBody;
   if (getLangOpts().DelayedTemplateParsing && Tok.isNot(tok::equal) &&
-      TemplateInfo.Kind == ParsedTemplateKind::Template &&
-      LateParsedAttrs->empty() && Actions.canDelayFunctionBody(D)) {
-    MultiTemplateParamsArg TemplateParameterLists(*TemplateInfo.TemplateParams);
+      LateParsedAttrs->empty() &&
+      (IsDelayedTemplateFunction || ShouldProbeInternalLinkage)) {
+    FunctionDecl *FnD = FuncDecl ? FuncDecl->getAsFunction() : nullptr;
+    bool ShouldDelayFunction =
+        IsDelayedTemplateFunction || (FnD && !FnD->isExternallyVisible());
+    if (ShouldDelayFunction) {
+      if (SkipFunctionBodies && (!FuncDecl || Actions.canSkipFunctionBody(FuncDecl)) &&
+          trySkippingFunctionBody()) {
+        BodyScope.Exit();
+        return Actions.ActOnSkippedFunctionBody(FuncDecl);
+      }
 
-    ParseScope BodyScope(this, Scope::FnScope | Scope::DeclScope |
-                                   Scope::CompoundStmtScope);
-    Scope *ParentScope = getCurScope()->getParent();
+      CachedTokens Toks;
+      LexTemplateFunctionForLateParsing(Toks);
 
-    D.setFunctionDefinitionKind(FunctionDefinitionKind::Definition);
-    Decl *DP = Actions.HandleDeclarator(ParentScope, D,
-                                        TemplateParameterLists);
-    D.complete(DP);
-    D.getMutableDeclSpec().abort();
-
-    if (SkipFunctionBodies && (!DP || Actions.canSkipFunctionBody(DP)) &&
-        trySkippingFunctionBody()) {
-      BodyScope.Exit();
-      return Actions.ActOnSkippedFunctionBody(DP);
+      if (FnD) {
+        Actions.CheckForFunctionRedefinition(FnD);
+        Actions.MarkAsLateParsedTemplate(FnD, FuncDecl, Toks);
+      }
+      return FuncDecl;
     }
-
-    CachedTokens Toks;
-    LexTemplateFunctionForLateParsing(Toks);
-
-    if (DP) {
-      FunctionDecl *FnD = DP->getAsFunction();
-      Actions.CheckForFunctionRedefinition(FnD);
-      Actions.MarkAsLateParsedTemplate(FnD, DP, Toks);
-    }
-    return DP;
   }
   if (CurParsedObjCImpl && !TemplateInfo.TemplateParams &&
       (Tok.is(tok::l_brace) || Tok.is(tok::kw_try) || Tok.is(tok::colon)) &&
       Actions.CurContext->isTranslationUnit()) {
-    ParseScope BodyScope(this, Scope::FnScope | Scope::DeclScope |
-                                   Scope::CompoundStmtScope);
-    Scope *ParentScope = getCurScope()->getParent();
-
-    D.setFunctionDefinitionKind(FunctionDefinitionKind::Definition);
-    Decl *FuncDecl = Actions.HandleDeclarator(ParentScope, D,
-                                              MultiTemplateParamsArg());
-    D.complete(FuncDecl);
-    D.getMutableDeclSpec().abort();
     if (FuncDecl) {
       // Consume the tokens and store them for later parsing.
       StashAwayMethodOrFunctionBodyTokens(FuncDecl);
@@ -1288,10 +1294,6 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
     }
     // FIXME: Should we really fall through here?
   }
-
-  // Enter a scope for the function body.
-  ParseScope BodyScope(this, Scope::FnScope | Scope::DeclScope |
-                                 Scope::CompoundStmtScope);
 
   // Parse function body eagerly if it is either '= delete;' or '= default;' as
   // ActOnStartOfFunctionDef needs to know whether the function is deleted.
@@ -1335,11 +1337,8 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
   // Tell the actions module that we have entered a function definition with the
   // specified Declarator for the function.
   SkipBodyInfo SkipBody;
-  Decl *Res = Actions.ActOnStartOfFunctionDef(getCurScope(), D,
-                                              TemplateInfo.TemplateParams
-                                                  ? *TemplateInfo.TemplateParams
-                                                  : MultiTemplateParamsArg(),
-                                              &SkipBody, BodyKind);
+  Decl *Res = Actions.ActOnStartOfFunctionDef(
+      getCurScope(), FuncDecl, &SkipBody, Sema::FnBodyKind::Other);
 
   if (SkipBody.ShouldSkip) {
     // Do NOT enter SkipFunctionBody if we already consumed the tokens.
