@@ -1439,6 +1439,14 @@ void Parser::LateTemplateParserCallback(void *P, LateParsedTemplate &LPT) {
   ((Parser *)P)->ParseLateTemplatedFuncDef(LPT);
 }
 
+void Parser::LateFunctionParserCallback(void *P, LateParsedTemplate &LPT) {
+  ((Parser *)P)->ParseLateFunctionDef(LPT);
+}
+
+void Parser::ParseLateFunctionDef(LateParsedTemplate &LPT) {
+  ParseLateTemplatedFuncDef(LPT);
+}
+
 void Parser::ParseLateTemplatedFuncDef(LateParsedTemplate &LPT) {
   if (!LPT.D)
      return;

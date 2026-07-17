@@ -691,6 +691,7 @@ bool Parser::ParseTopLevelDecl(DeclGroupPtrTy &Result,
 
     // Late template parsing can begin.
     Actions.SetLateTemplateParser(LateTemplateParserCallback, this);
+    Actions.SetLateFunctionParser(LateFunctionParserCallback, this);
     Actions.ActOnEndOfTranslationUnit();
     //else don't tell Sema that we ended parsing: more input might come.
     return true;
@@ -1238,9 +1239,9 @@ Decl *Parser::ParseFunctionDefinition(ParsingDeclarator &D,
   // In delayed template parsing mode, for function template we consume the
   // tokens and store them for late parsing at the end of the translation unit.
   if (getLangOpts().DelayedTemplateParsing && Tok.isNot(tok::equal) &&
-      TemplateInfo.Kind == ParsedTemplateKind::Template &&
-      LateParsedAttrs->empty() && Actions.canDelayFunctionBody(D)) {
-    MultiTemplateParamsArg TemplateParameterLists(*TemplateInfo.TemplateParams);
+      LateParsedAttrs->empty() && ((TemplateInfo.Kind == ParsedTemplateKind::Template
+          && Actions.canDelayFunctionBody(D)) || D.getDeclSpec().getStorageClassSpec() == DeclSpec::SCS_static)) {
+    MultiTemplateParamsArg TemplateParameterLists(TemplateInfo.TemplateParams ? *TemplateInfo.TemplateParams : MultiTemplateParamsArg{});
 
     ParseScope BodyScope(this, Scope::FnScope | Scope::DeclScope |
                                    Scope::CompoundStmtScope);
