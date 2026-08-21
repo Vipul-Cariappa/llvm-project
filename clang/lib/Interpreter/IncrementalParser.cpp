@@ -216,7 +216,14 @@ void IncrementalParser::CleanUpPTU(TranslationUnitDecl *MostRecentTU) {
       }
       for (NamedDecl *D : NamedDeclsToRemove) {
         List.remove(D);
-        S.IdResolver.RemoveDecl(D);
+        // Only C needs the IdResolver chain cleaned up here, exactly as in the
+        // loop over the PTU's own decls below: for C++ and ObjC,
+        // Sema::ActOnPopScope drops the decl when this PTU's scope is popped,
+        // and removing it twice trips RemoveDecl's "Didn't find this decl on
+        // its identifier's chain!" assertion on the next input.
+        if (D->getDeclName().getFETokenInfo() && !D->getLangOpts().ObjC &&
+            !D->getLangOpts().CPlusPlus)
+          S.IdResolver.RemoveDecl(D);
       }
     }
   }
