@@ -584,6 +584,14 @@ llvm::Error Interpreter::CreateExecutor() {
   if (!IncrExecutorBuilder)
     IncrExecutorBuilder = std::make_unique<IncrementalExecutorBuilder>();
 
+  // JIT'd code and the data it references are allocated across separately
+  // mmap'd slabs, so the distance between a reference and its target is not
+  // bounded by anything the small code model's +/-2GB displacements can
+  // assume. Ask for the large code model, which materialises full 64-bit
+  // addresses instead.
+  if (!IncrExecutorBuilder->CM)
+    IncrExecutorBuilder->CM = llvm::CodeModel::Large;
+
   auto ExecutorOrErr = IncrExecutorBuilder->create(*TSCtx, CI->getTarget());
   if (ExecutorOrErr)
     IncrExecutor = std::move(*ExecutorOrErr);
