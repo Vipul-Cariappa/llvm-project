@@ -192,6 +192,17 @@ SemaCUDA::CUDATargetContextRAII::CUDATargetContextRAII(
     : S(S_) {
   SavedCtx = S.CurCUDATargetCtx;
   assert(K == SemaCUDA::CTCK_InitGlobalVar);
+  if (!D) {
+    // With no declaration to read a target off, there are no device attributes
+    // to find, so this is host context. That is also how a caller asks for
+    // host context outright: a top-level statement, which exists only under
+    // -fincremental-extensions, has no enclosing function at all and runs on
+    // the host. Left at the default host+device it would have no target of its
+    // own, and the device pass would take a kernel launch written at the
+    // prompt for a device-side launch and reject it as needing -fgpu-rdc.
+    S.CurCUDATargetCtx = {CUDAFunctionTarget::Host, K, nullptr};
+    return;
+  }
   auto *VD = dyn_cast_or_null<VarDecl>(D);
   if (VD && VD->hasGlobalStorage() && !VD->isStaticLocal()) {
     auto Target = CUDAFunctionTarget::Host;
