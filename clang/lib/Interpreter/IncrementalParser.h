@@ -25,6 +25,7 @@ class ASTConsumer;
 class CompilerInstance;
 class Parser;
 class Sema;
+class NamedDecl;
 class TranslationUnitDecl;
 class IncrementalAction;
 struct PartialTranslationUnit;
@@ -73,6 +74,14 @@ private:
   /// Rebuild the translation unit redeclaration chain without \p MostRecentTU,
   /// making its predecessor the current unit again.
   void withdrawMostRecentTU(TranslationUnitDecl *MostRecentTU);
+
+  /// Rebuild \p D's redeclaration chain without the
+  /// declarations \p DiscardedTU contributed, making \p Prev current again.
+  /// \returns false if \p D is of a kind we cannot unlink, in which case the
+  /// caller must drop the name rather than leave \p Prev pointing into
+  /// \p DiscardedTU.
+  bool withdrawRedecl(NamedDecl *D, NamedDecl *Prev,
+                      TranslationUnitDecl *DiscardedTU);
 };
 } // end namespace clang
 
