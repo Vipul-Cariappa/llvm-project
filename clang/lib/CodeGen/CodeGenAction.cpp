@@ -203,11 +203,36 @@ void BackendConsumer::HandleInterestingDecl(DeclGroupRef D) {
 
 // Links each entry in LinkModules into our module. Returns true on error.
 bool BackendConsumer::LinkInModules(llvm::Module *M) {
+  // Linking consumes the module it is handed, and this used to run exactly
+  // once per compilation. In incremental mode every PTU produces a module of
+  // its own and any of them may reference the linked-in bitcode, so handing
+  // over the original would give it to the first module and leave every later
+  // reference dangling -- for CUDA that is libdevice, and a kernel calling
+  // sinf() then fails to load with no diagnostic and silently never runs.
+  // Keep the originals and link throwaway clones instead.
+  const bool RetainLinkModules = LangOpts.IncrementalExtensions;
+
   for (auto &LM : LinkModules) {
     assert(LM.Module && "LinkModule does not actually have a module");
 
+    std::unique_ptr<llvm::Module> ToLink;
+    if (RetainLinkModules) {
+      // Bitcode named by -mlink-builtin-bitcode is loaded lazily, and
+      // CloneModule cannot copy a body that has not been materialized yet.
+      // materializeAll() is a no-op once that has happened, so this costs
+      // only on the first PTU that links this module.
+      if (llvm::Error E = LM.Module->materializeAll()) {
+        CI.getDiagnostics().Report(diag::err_fe_linking_module)
+            << LM.Module->getModuleIdentifier() << llvm::toString(std::move(E));
+        return true;
+      }
+      ToLink = llvm::CloneModule(*LM.Module);
+    } else {
+      ToLink = std::move(LM.Module);
+    }
+
     if (LM.PropagateAttrs)
-      for (Function &F : *LM.Module) {
+      for (Function &F : *ToLink) {
         // Skip intrinsics. Keep consistent with how intrinsics are created
         // in LLVM IR.
         if (F.isIntrinsic())
@@ -216,25 +241,26 @@ bool BackendConsumer::LinkInModules(llvm::Module *M) {
           F, CodeGenOpts, LangOpts, TargetOpts, LM.Internalize);
       }
 
-    CurLinkModule = LM.Module.get();
+    CurLinkModule = ToLink.get();
     bool Err;
 
     if (LM.Internalize) {
       Err = Linker::linkModules(
-          *M, std::move(LM.Module), LM.LinkFlags,
+          *M, std::move(ToLink), LM.LinkFlags,
           [](llvm::Module &M, const llvm::StringSet<> &GVS) {
             internalizeModule(M, [&GVS](const llvm::GlobalValue &GV) {
               return !GV.hasName() || (GVS.count(GV.getName()) == 0);
             });
           });
     } else
-      Err = Linker::linkModules(*M, std::move(LM.Module), LM.LinkFlags);
+      Err = Linker::linkModules(*M, std::move(ToLink), LM.LinkFlags);
 
     if (Err)
       return true;
   }
 
-  LinkModules.clear();
+  if (!RetainLinkModules)
+    LinkModules.clear();
   return false; // success
 }
 
