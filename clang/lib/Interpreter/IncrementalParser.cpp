@@ -172,23 +172,68 @@ IncrementalParser::Parse(llvm::StringRef input) {
   return PTU;
 }
 
+/// The newest declaration of whatever \p D redeclares that still lives outside
+/// \p DiscardedTU, or null when \p D is a first declaration.
+static NamedDecl *findSurvivingPrevDecl(NamedDecl *D,
+                                        TranslationUnitDecl *DiscardedTU) {
+  for (Decl *Prev = D->getPreviousDecl(); Prev; Prev = Prev->getPreviousDecl())
+    if (Prev->getTranslationUnitDecl() != DiscardedTU)
+      return dyn_cast<NamedDecl>(Prev);
+  return nullptr;
+}
+
+/// Unlink everything a discarded re-opening of a namespace put into it. Members
+/// are made visible in the namespace's *primary* context, which outlives the
+/// discarded PTU, so leaving them behind would keep half-parsed declarations
+/// reachable -- and make a later, correct definition of the same name fail as a
+/// redefinition.
+static void dropContributedMembers(NamespaceDecl *ND) {
+  // Snapshot first: removeDecl clears the node's next-in-context pointer.
+  llvm::SmallVector<Decl *, 8> Members(ND->decls());
+  for (Decl *M : Members)
+    ND->removeDecl(M);
+}
+
 void IncrementalParser::CleanUpPTU(TranslationUnitDecl *MostRecentTU) {
   if (StoredDeclsMap *Map = MostRecentTU->getPrimaryContext()->getLookupPtr()) {
     // Collect the keys to erase: erasing during iteration invalidates the map
     // iterator under backward-shift deletion.
     llvm::SmallVector<DeclarationName, 16> KeysToErase;
+    // A discarded decl that redeclared something from an earlier PTU took its
+    // predecessor's place in the lookup list, because
+    // StoredDeclsList::addOrReplaceDecl replaces rather than appends when
+    // declarationReplaces() holds. Erasing the key would then take the
+    // surviving predecessor's visibility with it, so re-add it instead --
+    // otherwise an input that fails inside `namespace N { ... }` makes every
+    // earlier declaration of N unreachable (llvm/llvm-project#201844).
+    llvm::SmallVector<std::pair<DeclarationName, NamedDecl *>, 4> KeysToRestore;
+    // Deferred because removeDecl mutates the lookup map of the member's
+    // semantic context, which for a transparent context can be this very map.
+    llvm::SmallVector<NamespaceDecl *, 4> NamespacesToDrain;
     for (auto &&[Key, List] : *Map) {
       DeclContextLookupResult R = List.getLookupResult();
       std::vector<NamedDecl *> NamedDeclsToRemove;
       bool RemoveAll = true;
       for (NamedDecl *D : R) {
-        if (D->getTranslationUnitDecl() == MostRecentTU)
-          NamedDeclsToRemove.push_back(D);
-        else
+        if (D->getTranslationUnitDecl() != MostRecentTU) {
           RemoveAll = false;
+          continue;
+        }
+        NamedDeclsToRemove.push_back(D);
+        if (auto *NS = dyn_cast<NamespaceDecl>(D);
+            NS && NS->getCanonicalDecl()->getTranslationUnitDecl() !=
+                      MostRecentTU)
+          NamespacesToDrain.push_back(NS);
       }
       if (LLVM_LIKELY(RemoveAll)) {
-        KeysToErase.push_back(Key);
+        bool Restored = false;
+        for (NamedDecl *D : NamedDeclsToRemove)
+          if (NamedDecl *Prev = findSurvivingPrevDecl(D, MostRecentTU)) {
+            KeysToRestore.emplace_back(Key, Prev);
+            Restored = true;
+          }
+        if (!Restored)
+          KeysToErase.push_back(Key);
       } else {
         for (NamedDecl *D : NamedDeclsToRemove)
           List.remove(D);
@@ -196,6 +241,12 @@ void IncrementalParser::CleanUpPTU(TranslationUnitDecl *MostRecentTU) {
     }
     for (DeclarationName Key : KeysToErase)
       Map->erase(Key);
+    for (auto &[Key, Prev] : KeysToRestore) {
+      Map->erase(Key);
+      (*Map)[Key].addOrReplaceDecl(Prev);
+    }
+    for (NamespaceDecl *ND : NamespacesToDrain)
+      dropContributedMembers(ND);
   }
 
   ExternCContextDecl *ECCD = S.getASTContext().getExternCContextDecl();
