@@ -5794,6 +5794,10 @@ Parser::DeclGroupPtrTy Parser::ParseTopLevelStmtDecl() {
   // Parse a top-level-stmt.
   Parser::StmtVector Stmts;
   ParsedStmtContext SubStmtCtx = ParsedStmtContext();
+  // A top-level statement runs on the host, and has no declaration to carry
+  // that; passing none asks for host context. See CUDATargetContextRAII.
+  SemaCUDA::CUDATargetContextRAII CudaTargetCtx(
+      Actions.CUDA(), SemaCUDA::CTCK_InitGlobalVar, nullptr);
   ParseScope FnScope(this, Scope::FnScope | Scope::DeclScope |
                                Scope::CompoundStmtScope);
   TopLevelStmtDecl *TLSD = Actions.ActOnStartTopLevelStmtDecl(getCurScope());
