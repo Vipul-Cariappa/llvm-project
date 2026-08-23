@@ -1,7 +1,8 @@
 // REQUIRES: host-supports-jit
 // RUN: cat %s | clang-repl 2>&1 | FileCheck %s
 
-// A failed input must not take earlier declarations down with it.
+// A failed input must not take earlier declarations down with it, and must not
+// leave anything of its own behind for a later input to trip over.
 
 extern "C" int printf(const char *, ...);
 
@@ -31,11 +32,55 @@ namespace M { int m = undeclared_thing; }
 int probe = M::m;
 // CHECK-DAG: error: use of undeclared identifier 'M'
 
-// A class, likewise, survives a failed redefinition.
+// A class survives a failed redefinition, and the failed definition does not
+// become the one everybody sees.
 struct T;
-struct T { int v = undeclared_thing; };
-// CHECK-DAG: error: use of undeclared identifier 'undeclared_thing'
-T *tp = nullptr; printf("T reachable %d\n", tp == nullptr);
-// CHECK-DAG: T reachable 1
+struct T { int a; }; int e1 = undeclared_thing;
+struct T { int a; int b; };
+printf("sizeof(T) = %d\n", (int)sizeof(T));
+// CHECK-DAG: sizeof(T) = 8
+
+enum E : int;
+enum E : int { A = 1 }; int e2 = undeclared_thing;
+enum E : int { A = 1, B = 2 };
+printf("B = %d\n", (int)B);
+// CHECK-DAG: B = 2
+
+// The body a failed input got as far as emitting must not be what gets called.
+void f();
+void f() { printf("f discarded\n"); } int e3 = undeclared_thing;
+void f() { printf("f kept\n"); }
+f();
+// CHECK-DAG: f kept
+// CHECK-NOT: f discarded
+
+// Same for one overload of a set whose other overloads survive.
+void g(int) { printf("g int\n"); }
+void g(double) { printf("g discarded\n"); } int e4 = undeclared_thing;
+g(1);
+// CHECK-DAG: g int
+void g(double) { printf("g kept\n"); }
+g(1.5);
+// CHECK-DAG: g kept
+// CHECK-NOT: g discarded
+
+// A template's pattern has a redeclaration chain of its own.
+template <class X> struct Box;
+template <class X> struct Box { X v; }; int e5 = undeclared_thing;
+template <class X> struct Box { X v; int tag; };
+Box<int> b; b.v = 5; b.tag = 6; printf("box %d %d\n", b.v, b.tag);
+// CHECK-DAG: box 5 6
+
+template <class X> X twice(X);
+template <class X> X twice(X x) { return x + x; } int e6 = undeclared_thing;
+template <class X> X twice(X x) { return x * 2; }
+printf("twice = %d\n", twice(21));
+// CHECK-DAG: twice = 42
+
+extern int gv;
+int gv = 1; int e7 = undeclared_thing;
+int gv = 9;
+printf("gv = %d\n", gv);
+// CHECK-DAG: gv = 9
 
 %quit
