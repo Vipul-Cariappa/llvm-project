@@ -74,10 +74,6 @@ public:
 
   /// Generate an LLVM module for the most recent parsed input.
   std::unique_ptr<llvm::Module> GenModule();
-
-  /// Throw away what CodeGen emitted for an input that failed to parse and
-  /// start a fresh module.
-  void discardModule();
 };
 
 class InProcessPrintingASTConsumer final : public MultiplexConsumer {

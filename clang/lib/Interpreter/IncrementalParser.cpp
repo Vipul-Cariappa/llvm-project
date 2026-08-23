@@ -89,12 +89,6 @@ IncrementalParser::ParseOrWrapTopLevelDecl() {
   if (Diags.hasErrorOccurred()) {
     CleanUpPTU(C.getTranslationUnitDecl());
 
-    // Whatever got through before the error was already handed to CodeGen. It
-    // belongs to no PTU and will never be executed, but it stays in the module
-    // the next input emits into and collides with the definitions that input
-    // provides. Drop it and start a fresh module.
-    Act->discardModule();
-
     Diags.Reset(/*soft=*/true);
     Diags.getClient()->clear();
     return llvm::make_error<llvm::StringError>("Parsing failed.",
