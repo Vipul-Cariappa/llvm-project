@@ -15,7 +15,9 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclContextInternals.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Interpreter/PartialTranslationUnit.h"
 #include "clang/Parse/Parser.h"
@@ -86,6 +88,12 @@ IncrementalParser::ParseOrWrapTopLevelDecl() {
   DiagnosticsEngine &Diags = S.getDiagnostics();
   if (Diags.hasErrorOccurred()) {
     CleanUpPTU(C.getTranslationUnitDecl());
+
+    // Whatever got through before the error was already handed to CodeGen. It
+    // belongs to no PTU and will never be executed, but it stays in the module
+    // the next input emits into and collides with the definitions that input
+    // provides. Drop it and start a fresh module.
+    Act->discardModule();
 
     Diags.Reset(/*soft=*/true);
     Diags.getClient()->clear();
@@ -211,17 +219,80 @@ static void dropContainingMembers(NamespaceDecl *ND) {
     ND->removeDecl(M);
 }
 
+bool IncrementalParser::withdrawRedecl(NamedDecl *D, NamedDecl *Prev,
+                                       TranslationUnitDecl *DiscardedTU) {
+  ASTContext &C = S.getASTContext();
+
+  auto Unlink = [&C](auto *Latest, NamedDecl *SurvivorND) {
+    using T = std::remove_pointer_t<decltype(Latest)>;
+    auto *Survivor = cast<T>(SurvivorND);
+
+    // Rebuild First -> ... -> Survivor -> ... -> Latest as
+    // First -> ... -> Survivor.
+    Latest->getFirstDecl()->RedeclLink.setLatest(Survivor);
+
+    // The chain is circular: a withdrawn declaration still linked into it can
+    // never walk back around to itself, so redecls() on one would not
+    // terminate. Give each a chain of its own.
+    for (T *Dead = Latest; Dead != Survivor;) {
+      T *Next = Dead->getPreviousDecl();
+      Dead->First = Dead;
+      Dead->RedeclLink = Redeclarable<T>::LatestDeclLink(C);
+      Dead = Next;
+    }
+  };
+
+  if (auto *TD = dyn_cast<TagDecl>(D)) {
+    Unlink(TD, Prev);
+    // A class keeps its definition outside the redeclaration chain, in the
+    // DefinitionData that startDefinition() hands to every redeclaration.
+    // Unlinking leaves the survivors pointing at the discarded definition, so
+    // drop it; a later definition allocates a fresh one for the whole chain.
+    if (auto *RD = dyn_cast<CXXRecordDecl>(Prev))
+      if (CXXRecordDecl *Def = RD->getDefinition();
+          Def && Def->getTranslationUnitDecl() == DiscardedTU)
+        for (auto *R : RD->redecls())
+          cast<CXXRecordDecl>(R)->DefinitionData = nullptr;
+    return true;
+  }
+  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
+    Unlink(FD, Prev);
+    return true;
+  }
+  if (auto *VD = dyn_cast<VarDecl>(D)) {
+    Unlink(VD, Prev);
+    return true;
+  }
+  if (auto *ND = dyn_cast<NamespaceDecl>(D)) {
+    Unlink(ND, Prev);
+    return true;
+  }
+  if (auto *TND = dyn_cast<TypedefNameDecl>(D)) {
+    Unlink(TND, Prev);
+    return true;
+  }
+  if (auto *RTD = dyn_cast<RedeclarableTemplateDecl>(D)) {
+    auto *PrevRTD = cast<RedeclarableTemplateDecl>(Prev);
+    Unlink(RTD, Prev);
+    // The pattern a template declares keeps a redeclaration chain of its own,
+    // running alongside the template's.
+    return withdrawRedecl(RTD->getTemplatedDecl(), PrevRTD->getTemplatedDecl(),
+                          DiscardedTU);
+  }
+  return false;
+}
+
 void IncrementalParser::CleanUpPTU(TranslationUnitDecl *MostRecentTU) {
   if (StoredDeclsMap *Map = MostRecentTU->getPrimaryContext()->getLookupPtr()) {
     // Collect the keys to erase: erasing during iteration invalidates the map
     // iterator under backward-shift deletion.
     llvm::SmallVector<DeclarationName, 16> KeysToErase;
-    // Decls with a previous declaration that needs to be restored, instead of
-    // discarding.
+    // Declarations an earlier input made and this one only redeclared: the
+    // name goes back to what it meant before rather than disappearing.
     llvm::SmallVector<std::pair<DeclarationName, NamedDecl *>, 4>
         DeclsToRestore;
-    // List of namespaces to whose members needs to be dropped,
-    // but not the namespace itself, as the this is a redeclaration of it.
+    // Namespaces this input re-opened. The namespace itself stays, only what
+    // this input put into it goes.
     llvm::SmallVector<NamespaceDecl *, 4> NamespacesToDrain;
     for (auto &&[Key, List] : *Map) {
       DeclContextLookupResult R = List.getLookupResult();
@@ -238,26 +309,30 @@ void IncrementalParser::CleanUpPTU(TranslationUnitDecl *MostRecentTU) {
             NS->getCanonicalDecl()->getTranslationUnitDecl() != MostRecentTU)
           NamespacesToDrain.push_back(NS);
       }
+      // Dropping the lookup entries is not enough: what survives still
+      // redeclares the discarded declarations and would reach them by walking
+      // the chain.
+      llvm::SmallVector<NamedDecl *, 4> Survivors;
+      for (NamedDecl *D : NamedDeclsToRemove)
+        if (NamedDecl *Prev = findSurvivingPrevDecl(D, MostRecentTU))
+          if (withdrawRedecl(D, Prev, MostRecentTU))
+            Survivors.push_back(Prev);
+
       if (LLVM_LIKELY(RemoveAll)) {
-        bool Restored = false;
-        for (NamedDecl *D : NamedDeclsToRemove)
-          if (NamedDecl *Prev = findSurvivingPrevDecl(D, MostRecentTU)) {
-            DeclsToRestore.emplace_back(Key, Prev);
-            Restored = true;
-          }
-        if (!Restored)
-          KeysToErase.push_back(Key);
+        KeysToErase.push_back(Key);
+        for (NamedDecl *Prev : Survivors)
+          DeclsToRestore.emplace_back(Key, Prev);
       } else {
+        // Other declarations of the name remain visible, so there is nothing
+        // to put back.
         for (NamedDecl *D : NamedDeclsToRemove)
           List.remove(D);
       }
     }
     for (DeclarationName Key : KeysToErase)
       Map->erase(Key);
-    for (auto &[Key, Prev] : DeclsToRestore) {
-      Map->erase(Key);
+    for (auto &[Key, Prev] : DeclsToRestore)
       (*Map)[Key].addOrReplaceDecl(Prev);
-    }
     for (NamespaceDecl *ND : NamespacesToDrain)
       dropContainingMembers(ND);
   }
