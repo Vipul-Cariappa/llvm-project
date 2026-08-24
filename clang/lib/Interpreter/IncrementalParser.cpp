@@ -223,7 +223,10 @@ bool IncrementalParser::withdrawRedecl(NamedDecl *D, NamedDecl *Prev,
                                        TranslationUnitDecl *DiscardedTU) {
   ASTContext &C = S.getASTContext();
 
-  auto Unlink = [&C](auto *Latest, NamedDecl *SurvivorND) {
+  auto Unlink = [&C](auto *Latest, NamedDecl *SurvivorND) -> bool {
+    if (!Latest)
+      return false;
+
     using T = std::remove_pointer_t<decltype(Latest)>;
     auto *Survivor = cast<T>(SurvivorND);
 
@@ -240,10 +243,14 @@ bool IncrementalParser::withdrawRedecl(NamedDecl *D, NamedDecl *Prev,
       Dead->RedeclLink = Redeclarable<T>::LatestDeclLink(C);
       Dead = Next;
     }
+    return true;
   };
 
-  if (auto *TD = dyn_cast<TagDecl>(D)) {
-    Unlink(TD, Prev);
+  if (Unlink(dyn_cast<TagDecl>(D), Prev) ||
+      Unlink(dyn_cast<FunctionDecl>(D), Prev) ||
+      Unlink(dyn_cast<VarDecl>(D), Prev) ||
+      Unlink(dyn_cast<TypedefNameDecl>(D), Prev) ||
+      Unlink(dyn_cast<RedeclarableTemplateDecl>(D), Prev)) {
     // A class keeps its definition outside the redeclaration chain, in the
     // DefinitionData that startDefinition() hands to every redeclaration.
     // Unlinking leaves the survivors pointing at the discarded definition, so
@@ -253,32 +260,20 @@ bool IncrementalParser::withdrawRedecl(NamedDecl *D, NamedDecl *Prev,
           Def && Def->getTranslationUnitDecl() == DiscardedTU)
         for (auto *R : RD->redecls())
           cast<CXXRecordDecl>(R)->DefinitionData = nullptr;
-    return true;
-  }
-  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
-    Unlink(FD, Prev);
-    return true;
-  }
-  if (auto *VD = dyn_cast<VarDecl>(D)) {
-    Unlink(VD, Prev);
+
+    // A template declares keeps a redeclaration chain of its own, running
+    // alongside the template's.
+    if (auto *RTD = dyn_cast<RedeclarableTemplateDecl>(D)) {
+      auto *PrevRTD = cast<RedeclarableTemplateDecl>(Prev);
+      return withdrawRedecl(RTD->getTemplatedDecl(),
+                            PrevRTD->getTemplatedDecl(), DiscardedTU);
+    }
     return true;
   }
   if (auto *ND = dyn_cast<NamespaceDecl>(D)) {
     dropContainingMembers(ND);
     Unlink(ND, Prev);
     return true;
-  }
-  if (auto *TND = dyn_cast<TypedefNameDecl>(D)) {
-    Unlink(TND, Prev);
-    return true;
-  }
-  if (auto *RTD = dyn_cast<RedeclarableTemplateDecl>(D)) {
-    auto *PrevRTD = cast<RedeclarableTemplateDecl>(Prev);
-    Unlink(RTD, Prev);
-    // A template declares keeps a redeclaration chain of its own,
-    // running alongside the template's.
-    return withdrawRedecl(RTD->getTemplatedDecl(), PrevRTD->getTemplatedDecl(),
-                          DiscardedTU);
   }
   return false;
 }
