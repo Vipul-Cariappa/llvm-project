@@ -492,6 +492,13 @@ Interpreter::createWithCUDA(std::unique_ptr<CompilerInstance> CI,
 
   DCI->ExecuteAction(*Interp->DeviceAct);
 
+  // ExecuteAction has already parsed the CUDA wrapper header that -include
+  // pulls in, and ended that translation unit -- which released CodeGen's
+  // module. Rotate it out the way the host does, or the first user input
+  // would re-release the very same module and emit its module flags, its
+  // initializers and its linked-in libdevice a second time.
+  Interp->DeviceAct->CacheCodeGenModule();
+
   Interp->DeviceCI = std::move(DCI);
 
   auto DeviceParser = std::make_unique<IncrementalCUDADeviceParser>(
