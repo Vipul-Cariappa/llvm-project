@@ -68,6 +68,15 @@ IncrementalAction::CreateASTConsumer(CompilerInstance & /*CI*/,
     return std::make_unique<MultiplexConsumer>(std::move(Cs));
   }
 
+  // Value printing rewrites the expression a top-level statement holds, using
+  // the interpreter's Sema. Only the host instance owns that Sema, and under
+  // CUDA the device instance parses every input too -- handing its AST to the
+  // host's Sema builds a cast over a device-side expression and then looks its
+  // location up in the host's SourceManager. Leave the device pass alone; the
+  // host pass prints the value.
+  if (&CI != Interp.getCompilerInstance())
+    return C;
+
   return std::make_unique<InProcessPrintingASTConsumer>(std::move(C), Interp);
 }
 
