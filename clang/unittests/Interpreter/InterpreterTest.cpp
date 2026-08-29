@@ -17,6 +17,7 @@
 #include "clang/AST/Mangle.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/TextDiagnosticPrinter.h"
+#include "clang/Interpreter/IncrementalExecutor.h"
 #include "clang/Interpreter/Interpreter.h"
 #include "clang/Interpreter/Value.h"
 #include "clang/Sema/Lookup.h"
@@ -571,6 +572,30 @@ TEST_F(InterpreterTest, TranslationUnit_CanonicalDecl) {
 
   EXPECT_EQ(TU,
             sema.getASTContext().getTranslationUnitDecl()->getCanonicalDecl());
+}
+
+TEST_F(InterpreterTest, JITCodeModelDefaultsToLarge) {
+  // JIT'd code and the data it references land in separately mmap'd slabs, so
+  // nothing bounds the displacement between a reference and its target to the
+  // +/-2GB the small code model assumes.
+  std::unique_ptr<Interpreter> Interp = createInterpreter();
+  auto CM = Interp->getIncrementalExecutorBuilder().CM;
+  ASSERT_TRUE(CM.has_value());
+  EXPECT_EQ(llvm::CodeModel::Large, *CM);
+}
+
+TEST_F(InterpreterTest, JITCodeModelKeepsAnExplicitChoice) {
+  // An embedder that picked a code model itself keeps it.
+  auto CB = clang::IncrementalCompilerBuilder();
+  CB.SetCompilerArgs({"-Xclang", "-emit-llvm-only"});
+  auto CI = cantFail(CB.CreateCpp());
+  auto IEB = std::make_unique<IncrementalExecutorBuilder>();
+  IEB->CM = llvm::CodeModel::Small;
+  auto Interp =
+      cantFail(clang::Interpreter::create(std::move(CI), std::move(IEB)));
+  auto CM = Interp->getIncrementalExecutorBuilder().CM;
+  ASSERT_TRUE(CM.has_value());
+  EXPECT_EQ(llvm::CodeModel::Small, *CM);
 }
 
 } // end anonymous namespace
