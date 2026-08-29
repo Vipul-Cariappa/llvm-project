@@ -13180,6 +13180,23 @@ static GVALinkage adjustGVALinkageForAttributes(const ASTContext &Context,
     // units.
     if (Context.shouldExternalize(D))
       return GVA_StrongExternal;
+  } else if (Context.getLangOpts().CUDA &&
+             Context.getLangOpts().IncrementalExtensions &&
+             D->hasAttr<CUDAGlobalAttr>() &&
+             (L == GVA_Internal || L == GVA_DiscardableODR)) {
+    // Host side, incremental compilation. A kernel's host stub is registered
+    // with the CUDA runtime against the fatbinary of the module it happens to
+    // be emitted into, so it has to land in the same partial translation unit
+    // the device side compiled that kernel from. The device side emits every
+    // kernel eagerly, because the branch above makes it non-discardable. A
+    // discardable stub is instead emitted lazily, in whichever later PTU first
+    // refers to it -- and that PTU's fatbinary does not hold the kernel, so
+    // the launch fails with cudaErrorInvalidResourceHandle.
+    //
+    // Give the stub the same treatment: make it non-discardable and externally
+    // visible, so it is emitted once, alongside the device-side kernel, and
+    // every later PTU resolves it as an ordinary external symbol.
+    return GVA_StrongExternal;
   }
   return L;
 }
