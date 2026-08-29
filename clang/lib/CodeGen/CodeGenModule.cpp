@@ -1162,8 +1162,21 @@ void CodeGenModule::Release() {
     if (llvm::Function *ObjCInitFunction = ObjCRuntime->ModuleInitFunction())
       AddGlobalCtor(ObjCInitFunction);
   if (Context.getLangOpts().CUDA && CUDARuntime) {
-    if (llvm::Function *CudaCtorFunction = CUDARuntime->finalizeModule())
-      AddGlobalCtor(CudaCtorFunction);
+    if (llvm::Function *CudaCtorFunction = CUDARuntime->finalizeModule()) {
+      // This constructor registers the module's kernels with the CUDA runtime,
+      // and EmitCXXGlobalInitFunc above has already claimed the default
+      // priority, so at that priority it would run second. Whole-file
+      // compilation does not care -- kernel launches happen below main, long
+      // after every constructor. Under -fincremental-extensions a top-level
+      // statement *is* a global initializer, so a kernel launch typed at the
+      // prompt runs as one, in the very module whose constructor would
+      // register the kernel it launches; registering second means the launch
+      // fails with cudaErrorInvalidResourceHandle.
+      if (LangOpts.IncrementalExtensions)
+        AddGlobalCtor(CudaCtorFunction, /*Priority=*/0);
+      else
+        AddGlobalCtor(CudaCtorFunction);
+    }
   }
   if (OpenMPRuntime) {
     OpenMPRuntime->createOffloadEntriesAndInfoMetadata();
