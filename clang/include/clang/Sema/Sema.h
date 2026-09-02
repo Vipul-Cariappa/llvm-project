@@ -1358,6 +1358,10 @@ public:
     OpaqueParser = P;
   }
 
+  /// Runs LateTemplateParser over \p LPT, then unwinds what the parse left on
+  /// the preprocessor. Every late parse goes through here.
+  void runLateTemplateParser(LateParsedTemplate &LPT);
+
   /// Callback to the parser to parse a type expressed as a string.
   std::function<TypeResult(StringRef, StringRef, SourceLocation)>
       ParseTypeFromStringCallback;
@@ -12549,6 +12553,16 @@ public:
                                 CachedTokens &Toks);
   void UnmarkAsLateParsedTemplate(FunctionDecl *FD);
   bool ParseLateFunctionDefinition(FunctionDecl *FD);
+
+  /// Ensures \p FD has a parsed body, parsing it now if delayed or on-demand
+  /// parsing left it stashed as a token stream, and handing the definition to
+  /// the AST consumer. Returns whether \p FD has a body afterwards.
+  ///
+  /// Reflecting on a function body, or asking CodeGen to emit one, is a use of
+  /// the function that Sema never sees, so a consumer doing either has to ask
+  /// for the parse itself.
+  bool ForceLateParsedBody(const FunctionDecl *FD);
+
   bool IsInsideALocalClassWithinATemplateFunction();
 
   /// We've found a use of a templated declaration that would trigger an

@@ -31,5 +31,15 @@ auto r4 = printf("fact = %d\n", fact(5));
 // contains are never diagnosed.
 int never_used() { this_function_does_not_exist(); return 0; }
 
+// Instantiating from a deferred pattern parses it in the middle of the input
+// that asked for the instantiation. What comes after that point in the input
+// still has to be there to parse: the first of these two explicit
+// instantiations must not consume any of the second.
+template <class T> T twice(T t) { return t + t; }
+template char twice<char>(char);
+template double twice<double>(double);
+auto r6 = printf("twice = %d %f\n", twice<char>(4), twice<double>(0.5));
+// CHECK-NEXT: twice = 8 1.000000
+
 auto r5 = printf("done\n");
 // CHECK-NEXT: done

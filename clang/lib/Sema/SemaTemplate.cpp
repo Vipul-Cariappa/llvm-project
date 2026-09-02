@@ -11771,6 +11771,23 @@ void Sema::UnmarkAsLateParsedTemplate(FunctionDecl *FD) {
   FD->setLateTemplateParsed(false);
 }
 
+void Sema::runLateTemplateParser(LateParsedTemplate &LPT) {
+  // getCurrentLexer() is null exactly while a token stream is stacked on the
+  // preprocessor; anything stacked before this parse is not ours to pop.
+  const bool StartedOnAFileLexer = PP.getCurrentLexer();
+
+  LateTemplateParser(OpaqueParser, LPT);
+
+  // The stream the parse ran off is exhausted but still stacked, and while it
+  // is the preprocessor refuses to enter another source file -- so a parse
+  // driven from outside an input, by a reflection consumer asking for a body,
+  // would break the next input. Only a Lex would pop it, and that would eat a
+  // token belonging to whatever this parse interrupted, so pop it directly.
+  if (StartedOnAFileLexer)
+    while (!PP.getCurrentLexer())
+      PP.RemoveTopOfLexerStack();
+}
+
 bool Sema::ParseLateFunctionDefinition(FunctionDecl *FD) {
   if (!LateTemplateParser)
     return false;
@@ -11782,8 +11799,30 @@ bool Sema::ParseLateFunctionDefinition(FunctionDecl *FD) {
   if (LPTIter == LateParsedTemplateMap.end())
     return false;
 
-  LateTemplateParser(OpaqueParser, *LPTIter->second);
+  runLateTemplateParser(*LPTIter->second);
   return FD->getBody() != nullptr;
+}
+
+bool Sema::ForceLateParsedBody(const FunctionDecl *FD) {
+  if (FD->getBody())
+    return true;
+
+  // getBody() reports a body that is still a token stream as absent;
+  // hasBody() finds the declaration that owns it.
+  const FunctionDecl *Definition = nullptr;
+  if (!FD->hasBody(Definition) || !Definition->isLateTemplateParsed())
+    return false;
+
+  auto *LateParsed = const_cast<FunctionDecl *>(Definition);
+  if (!ParseLateFunctionDefinition(LateParsed))
+    return false;
+
+  // CodeGen needs the definition both to emit it and to drain the inline
+  // member definitions that finishing the body deferred.
+  DeclGroupRef DG(LateParsed);
+  Consumer.HandleTopLevelDecl(DG);
+
+  return true;
 }
 
 bool Sema::IsInsideALocalClassWithinATemplateFunction() {
