@@ -11817,6 +11817,11 @@ bool Sema::ForceLateParsedBody(const FunctionDecl *FD) {
   if (!ParseLateFunctionDefinition(LateParsed))
     return false;
 
+  // Parsing the body marked what it uses as referenced, and whatever of that
+  // is itself still unparsed has to be parsed too: CodeGen emits a definition
+  // together with the definitions it needs, and cannot ask for a parse.
+  PerformPendingInstantiations();
+
   // CodeGen needs the definition both to emit it and to drain the inline
   // member definitions that finishing the body deferred.
   DeclGroupRef DG(LateParsed);
