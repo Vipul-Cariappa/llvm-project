@@ -76,4 +76,16 @@ using Deep::g; int e9 = undeclared_thing;
 g();
 // CHECK-DAG: Deep::g
 
+// A failed input must not leave the IR it already generated behind either.
+// CodeGen is filling one module per input and nothing claims the module of a
+// discarded input, so leaving it there hands the discarded definitions to the
+// next input's module -- where they clash with, and win over, the recovered
+// ones.
+extern "C" void ir() { printf("ir discarded\n"); } int e3 = undeclared_thing;
+// CHECK-DAG: error: use of undeclared identifier 'undeclared_thing'
+extern "C" void ir() { printf("ir ran\n"); }
+ir();
+// CHECK-DAG: ir ran
+// NEG-NOT: duplicate definition of symbol
+
 %quit

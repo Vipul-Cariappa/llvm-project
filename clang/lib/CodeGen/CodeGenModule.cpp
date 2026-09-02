@@ -1017,6 +1017,15 @@ void CodeGenModule::clear() {
     OpenMPRuntime->clear();
 }
 
+void CodeGenModule::discardCurrentModule() {
+  DeferredDeclsToEmit.clear();
+  DeferredAnnotations.clear();
+  DeferredDecls.insert_range(EmittedDeferredDecls);
+  EmittedDeferredDecls.clear();
+  if (OpenMPRuntime)
+    OpenMPRuntime->clear();
+}
+
 void InstrProfStats::reportDiagnostics(DiagnosticsEngine &Diags,
                                        StringRef MainFile) {
   if (!hasDiagnostics())

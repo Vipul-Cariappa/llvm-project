@@ -116,6 +116,11 @@ public:
   /// Create a new \c llvm::Module after calling HandleTranslationUnit. This
   /// enable codegen in interactive processing environments.
   llvm::Module* StartModule(llvm::StringRef ModuleName, llvm::LLVMContext &C);
+
+  /// Give up on the module being built, for an interactive input that failed
+  /// and whose IR will never be used. What was deferred to that module has to
+  /// become deferred again, for whichever module comes next.
+  void DiscardModule();
 };
 
 /// CreateLLVMCodeGen - Create a CodeGenerator instance.

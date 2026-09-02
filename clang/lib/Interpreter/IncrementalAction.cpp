@@ -120,6 +120,13 @@ std::unique_ptr<llvm::Module> IncrementalAction::GenModule() {
   return nullptr;
 }
 
+void IncrementalAction::DiscardModule() {
+  if (CodeGenerator *CG = getCodeGen()) {
+    CG->DiscardModule();
+    GenModule();
+  }
+}
+
 CodeGenerator *IncrementalAction::getCodeGen() const {
   FrontendAction *WrappedAct = getWrapped();
   if (!WrappedAct || !WrappedAct->hasIRSupport())

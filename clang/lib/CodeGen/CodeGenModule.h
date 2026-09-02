@@ -740,6 +740,11 @@ public:
 
   void clear();
 
+  /// Gives up on the module being built. Nothing queued for it will be
+  /// emitted, so what was deferred to it has to become deferred again for
+  /// whichever module comes next.
+  void discardCurrentModule();
+
   /// Finalize LLVM code generation.
   void Release();
 

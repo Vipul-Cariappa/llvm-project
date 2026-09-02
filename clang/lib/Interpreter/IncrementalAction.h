@@ -74,6 +74,10 @@ public:
 
   /// Generate an LLVM module for the most recent parsed input.
   std::unique_ptr<llvm::Module> GenModule();
+
+  /// Throw away the module CodeGen has been filling, for an input that failed
+  /// and that no PartialTranslationUnit will claim.
+  void DiscardModule();
 };
 
 class InProcessPrintingASTConsumer final : public MultiplexConsumer {
