@@ -1,6 +1,8 @@
 // REQUIRES: host-supports-jit
 // RUN: cat %s | clang-repl 2>&1 | FileCheck %s
 // RUN: cat %s | clang-repl 2>&1 | FileCheck %s --check-prefix=NEG
+// RUN: cat %s | clang-repl -Xcc -fparse-functions-ondemand 2>&1 | FileCheck %s
+// RUN: cat %s | clang-repl -Xcc -fparse-functions-ondemand 2>&1 | FileCheck %s --check-prefix=NEG
 
 // A failed input must not take earlier declarations down with it, and must not
 // leave anything of its own behind for a later input to trip over.
