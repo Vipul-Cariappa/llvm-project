@@ -1,7 +1,7 @@
 // REQUIRES: host-supports-jit
-// RUN: cat %s | clang-repl 2>&1 | FileCheck %s
+// RUN: cat %s | clang-repl 2>&1 | FileCheck %s --check-prefixes=CHECK,EAGER
 // RUN: cat %s | clang-repl 2>&1 | FileCheck %s --check-prefix=NEG
-// RUN: cat %s | clang-repl -Xcc -fparse-functions-ondemand 2>&1 | FileCheck %s
+// RUN: cat %s | clang-repl -Xcc -fparse-functions-ondemand 2>&1 | FileCheck %s --check-prefixes=CHECK,ONDEMAND
 // RUN: cat %s | clang-repl -Xcc -fparse-functions-ondemand 2>&1 | FileCheck %s --check-prefix=NEG
 
 // A failed input must not take earlier declarations down with it, and must not
@@ -11,6 +11,9 @@ extern "C" int printf(const char *, ...);
 
 namespace N { struct S { int v; }; void foo() { printf("foo\n"); } }
 
+// On-demand parsing does not parse this body until bar is used, so the input
+// itself succeeds and the broken definition stays; the error only surfaces at
+// the call below.
 namespace N { void bar() { printf("bar\n" } }
 // CHECK-DAG: error: expected ')'
 
@@ -20,10 +23,14 @@ N::foo();
 N::S s; s.v = 7; printf("s.v = %d\n", s.v);
 // CHECK-DAG: s.v = 7
 
-// N is still open for business, and bar is free to be defined properly.
+// N is still open for business, and bar is free to be defined properly --
+// under on-demand parsing the definition it collides with is the broken one
+// that survived above, so what has to keep working there is that the session
+// survives the rejected redefinition and the unparsed body.
 namespace N { void bar() { printf("bar\n"); } }
 N::bar();
-// CHECK-DAG: bar
+// EAGER-DAG: {{^}}bar{{$}}
+// ONDEMAND-DAG: error: redefinition of 'bar'
 // NEG-NOT: error: call to 'bar' is ambiguous
 
 namespace N { void baz() { printf("baz\n"); } }

@@ -213,11 +213,27 @@ static NamedDecl *findSurvivingPrevDecl(NamedDecl *D,
   return nullptr;
 }
 
-/// Unlink everything a discarded re-opening of a namespace put into it.
-static void dropContainingMembers(NamespaceDecl *ND) {
+void IncrementalParser::dropContainingMembers(
+    NamespaceDecl *ND, TranslationUnitDecl *DiscardedTU) {
+  DeclContext *Primary = ND->getPrimaryContext();
   llvm::SmallVector<Decl *, 8> Members(ND->decls());
-  for (Decl *M : Members)
+  for (Decl *M : Members) {
+    NamedDecl *Survivor = nullptr;
+    if (auto *MND = dyn_cast<NamedDecl>(M))
+      if (NamedDecl *Prev = findSurvivingPrevDecl(MND, DiscardedTU)) {
+        withdrawRedecl(MND, Prev, DiscardedTU);
+        Survivor = Prev;
+      }
+
     ND->removeDecl(M);
+
+    // A member that only redeclared an earlier input's had taken its place in
+    // the lookup table. removeDecl asserts on a name with no lookup entry, so
+    // the survivor can only go back in afterwards.
+    if (Survivor)
+      if (StoredDeclsMap *Lookup = Primary->getLookupPtr())
+        (*Lookup)[Survivor->getDeclName()].addOrReplaceDecl(Survivor);
+  }
 }
 
 template <typename DeclT>
@@ -269,8 +285,8 @@ void IncrementalParser::withdrawRedeclImpl(Redeclarable<TagDecl> *D,
 template <>
 void IncrementalParser::withdrawRedeclImpl(Redeclarable<NamespaceDecl> *D,
                                            NamedDecl *Prev,
-                                           TranslationUnitDecl *) {
-  dropContainingMembers(static_cast<NamespaceDecl *>(D));
+                                           TranslationUnitDecl *DiscardedTU) {
+  dropContainingMembers(static_cast<NamespaceDecl *>(D), DiscardedTU);
   unlinkRedeclChain(D, Prev);
 }
 

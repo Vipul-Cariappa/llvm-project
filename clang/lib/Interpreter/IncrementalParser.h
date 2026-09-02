@@ -26,6 +26,7 @@ class CompilerInstance;
 class Parser;
 class Sema;
 class NamedDecl;
+class NamespaceDecl;
 class TranslationUnitDecl;
 template <typename decl_type> class Redeclarable;
 class IncrementalAction;
@@ -80,6 +81,11 @@ private:
   /// DiscardedTU contributed, making Prev current again.
   void withdrawRedecl(NamedDecl *D, NamedDecl *Prev,
                       TranslationUnitDecl *DiscardedTU);
+
+  /// Unlink everything a discarded re-opening of a namespace put into it,
+  /// keeping whatever an earlier input had declared there reachable.
+  void dropContainingMembers(NamespaceDecl *ND,
+                             TranslationUnitDecl *DiscardedTU);
 
   /// Unlink D from the chain it shares with Prev.
   template <typename DeclT>
