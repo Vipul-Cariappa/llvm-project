@@ -1179,6 +1179,17 @@ static bool IsVisibleAtLateParsedLookupPoint(Sema &S, SourceLocation LookupLoc,
       S.getSourceManager().isBeforeInTranslationUnit(DeclLoc, LookupLoc))
     return true;
 
+  // A class or an enumeration is complete at its closing brace and cannot gain
+  // members afterwards, so where a member of one sits relative to the
+  // late-parsed function says nothing about whether the function can name it.
+  // Only what a namespace holds is ordered against the function, because a
+  // namespace can be reopened.
+  const DeclContext *MemberOf = D->getDeclContext();
+  while (MemberOf && MemberOf->isTransparentContext())
+    MemberOf = MemberOf->getParent();
+  if (isa_and_nonnull<TagDecl>(MemberOf))
+    return true;
+
   const CXXRecordDecl *EnclosingRD = nullptr;
   if (auto *CXXMD = dyn_cast<CXXMethodDecl>(FD))
     EnclosingRD = CXXMD->getParent();

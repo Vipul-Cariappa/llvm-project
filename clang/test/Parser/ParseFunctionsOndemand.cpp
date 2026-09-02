@@ -299,6 +299,28 @@ __attribute__((used)) void trigger_qualified_lookup() {
 }
 } // namespace QualifiedLookup
 
+// A class or an enumeration is complete at its closing brace and cannot be
+// reopened, so where its members sit relative to a delayed body says nothing
+// about whether that body can name them. Deducing against the signature of a
+// delayed function reads such a member.
+namespace CompleteScopes {
+template <class T> struct traits {};
+template <int N> struct Sel { int b[N]; };
+struct P2;
+
+template <class T> inline T blend(const Sel<traits<T>::size> &, T a) {
+  return a;
+}
+
+template <> struct traits<P2> { enum { size = 2 }; };
+struct P2 { int v; };
+template <> inline P2 blend(const Sel<2> &, P2 a) { return a; }
+
+__attribute__((used)) P2 trigger_deduction(const Sel<2> &s, P2 a) {
+  return blend(s, a);
+}
+} // namespace CompleteScopes
+
 // Default arguments, noexcept, and trailing-return are parsed eagerly (at the
 // declaration), so they cannot see later names; delete/default bodies are fine.
 namespace DeclarationParts {
