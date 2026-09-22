@@ -17,7 +17,6 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclContextInternals.h"
-#include "clang/AST/DeclFriend.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclVisitor.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -198,28 +197,17 @@ void IncrementalParser::withdrawMostRecentTU(
 /// Removes decls introduced in the discarding PTU and restores the
 /// redeclaration chain to previous state.
 class ASTDeclUnmerger : public DeclVisitor<ASTDeclUnmerger> {
-  ASTContext &Ctx;
+  Sema &S;
   TranslationUnitDecl *DiscardedTU;
 
-public:
   template <typename DeclT> void withdraw(Redeclarable<DeclT> *DBase) {
     if (NamedDecl *Prev = findSurvivor(static_cast<DeclT *>(DBase)))
-      unlinkRedeclChain(Ctx, DBase, Prev);
-  }
-
-  /// The newest declaration of whatever D redeclares that still lives outside
-  /// the DiscardedTU, or null if DiscardedTU introduced the name.
-  NamedDecl *findSurvivor(NamedDecl *D) const {
-    for (Decl *Prev = D->getPreviousDecl(); Prev;
-         Prev = Prev->getPreviousDecl())
-      if (Prev->getTranslationUnitDecl() != DiscardedTU)
-        return dyn_cast<NamedDecl>(Prev);
-    return nullptr;
+      unlinkRedeclChain(S.getASTContext(), DBase, Prev);
   }
 
   template <typename DeclT>
-  void unlinkRedeclChain(ASTContext &C, Redeclarable<DeclT> *DBase,
-                         NamedDecl *PrevND) {
+  static void unlinkRedeclChain(ASTContext &C, Redeclarable<DeclT> *DBase,
+                                NamedDecl *PrevND) {
     auto *Latest = static_cast<DeclT *>(DBase);
     auto *Survivor = cast<DeclT>(PrevND);
 
@@ -238,11 +226,77 @@ public:
     }
   }
 
-  ASTDeclUnmerger(ASTContext &Ctx, TranslationUnitDecl *DiscardedTU)
-      : Ctx(Ctx), DiscardedTU(DiscardedTU) {}
+  /// Forget whatever side-tables record D by name, now that it is about to be
+  /// removed from its DeclContext: the IdResolver (C-language identifier
+  /// chains), and the map Sema keeps in ExternCContextDecl for the narrow set
+  /// of extern "C" declarations it tracks outside ordinary lookup.
+  void scrubSideTables(NamedDecl *D) {
+    if (D->getDeclName().isEmpty())
+      return;
 
-  // Kinds that are not redeclarable have no chain to repair.
-  void VisitDecl(Decl *) {}
+    if (D->getDeclName().getFETokenInfo() && !D->getLangOpts().ObjC &&
+        !D->getLangOpts().CPlusPlus)
+      S.IdResolver.RemoveDecl(D);
+
+    ExternCContextDecl *ECCD = S.getASTContext().getExternCContextDecl();
+    if (StoredDeclsMap *Map = ECCD->getPrimaryContext()->getLookupPtr()) {
+      auto It = Map->find(D->getDeclName());
+      if (It != Map->end())
+        It->second.remove(D);
+    }
+  }
+
+  /// Repair every declaration DC lexically owns, then remove it from DC.
+  ///
+  /// Members are collected into a vector before any of them are touched:
+  /// unlinking or removing one clears its own next-in-context pointer, and
+  /// DC->decls() is that same intrusive chain, so mutating while iterating it
+  /// would cut the walk short after the first member.
+  void unmergeMembers(DeclContext *DC) {
+    llvm::SmallVector<Decl *, 8> Members(DC->decls());
+    llvm::SmallVector<NamedDecl *, 8> Survivors;
+    for (Decl *M : Members) {
+      if (auto *ND = dyn_cast<NamedDecl>(M))
+        if (NamedDecl *Prev = findSurvivor(ND))
+          Survivors.push_back(Prev);
+      Visit(M);
+      DC->removeDecl(M);
+      if (auto *ND = dyn_cast<NamedDecl>(M))
+        scrubSideTables(ND);
+    }
+    // Only once every discarded member is out of the lookup table: rebuilding
+    // it while they are still there would put them straight back.
+    DeclContext *Primary = DC->getPrimaryContext();
+    for (NamedDecl *Prev : Survivors)
+      Primary->makeDeclVisibleInContext(Prev);
+  }
+
+public:
+  ASTDeclUnmerger(Sema &S, TranslationUnitDecl *DiscardedTU)
+      : S(S), DiscardedTU(DiscardedTU) {}
+
+  /// The newest declaration of whatever D redeclares that still lives outside
+  /// the DiscardedTU, or null if DiscardedTU introduced the name.
+  NamedDecl *findSurvivor(NamedDecl *D) const {
+    for (Decl *Prev = D->getPreviousDecl(); Prev;
+         Prev = Prev->getPreviousDecl())
+      if (Prev->getTranslationUnitDecl() != DiscardedTU)
+        return dyn_cast<NamedDecl>(Prev);
+    return nullptr;
+  }
+
+  // Kinds with no chain of their own to repair, but that may still be a
+  // container for declarations that do: a TopLevelStmtDecl wrapping a
+  // statement that implicitly declared something (C's "call to undeclared
+  // function"), an extern "C" block, an unscoped enum forwarding its
+  // enumerators to its parent's lookup, and so on. Whatever the kind, if it
+  // is itself a DeclContext, its own members need the same walk a
+  // namespace's do; this only runs for kinds with no more specific override
+  // below, since DeclVisitor always prefers the most specific one.
+  void VisitDecl(Decl *D) {
+    if (auto *DC = dyn_cast<DeclContext>(D))
+      unmergeMembers(DC);
+  }
 
   void VisitFunctionDecl(FunctionDecl *D) { withdraw(D); }
   void VisitNamespaceAliasDecl(NamespaceAliasDecl *D) { withdraw(D); }
@@ -254,9 +308,10 @@ public:
     NamedDecl *Prev = findSurvivor(D);
     if (!Prev)
       return;
-    unlinkRedeclChain(Ctx, D, Prev);
+    unlinkRedeclChain(S.getASTContext(), D, Prev);
 
-    // A class definition kept in DefinitionData outside the redeclaration chain
+    // A class definition kept in DefinitionData outside the redeclaration
+    // chain
     auto *RD = dyn_cast<CXXRecordDecl>(Prev);
     if (!RD)
       return;
@@ -276,107 +331,15 @@ public:
     // PTU1: namespace outer { namespace ns { class Foo; } }
     // PTU2: namespace outer { namespace ns { class Foo { ... }; error; } }
     // Foo's redeclaration needs to be restored
-    llvm::SmallVector<NamedDecl *, 8> Survivors;
-    for (Decl *M : D->decls()) {
-      if (auto *ND = dyn_cast<NamedDecl>(M))
-        if (NamedDecl *Prev = findSurvivor(ND))
-          Survivors.push_back(Prev);
-      Visit(M);
-      D->removeDecl(M);
-    }
-
-    // A re-opened namespace makes its members visible in the namespace's
-    // primary context, which outlives the discarded unit
-    DeclContext *Primary = D->getPrimaryContext();
-    for (NamedDecl *Prev : Survivors)
-      Primary->makeDeclVisibleInContext(Prev);
-
+    unmergeMembers(D);
     withdraw(D);
   }
+
+  void VisitTranslationUnitDecl(TranslationUnitDecl *D) { unmergeMembers(D); }
 };
 
 void IncrementalParser::CleanUpPTU(TranslationUnitDecl *MostRecentTU) {
-  ASTDeclUnmerger Unmerger(S.getASTContext(), MostRecentTU);
-
-  if (StoredDeclsMap *Map = MostRecentTU->getPrimaryContext()->getLookupPtr()) {
-    // Collect the keys to erase: erasing during iteration invalidates the map
-    // iterator under backward-shift deletion.
-    llvm::SmallVector<DeclarationName, 16> KeysToErase;
-    // Declarations an earlier input made and this one only redeclared
-    llvm::SmallVector<std::pair<DeclarationName, NamedDecl *>, 4>
-        DeclsToRestore;
-    for (auto &&[Key, List] : *Map) {
-      DeclContextLookupResult R = List.getLookupResult();
-      std::vector<NamedDecl *> NamedDeclsToRemove;
-      bool RemoveAll = true;
-      for (NamedDecl *D : R) {
-        if (D->getTranslationUnitDecl() != MostRecentTU) {
-          RemoveAll = false;
-          continue;
-        }
-        NamedDeclsToRemove.push_back(D);
-      }
-      // Dropping the lookup entries is not enough, also remove them from the
-      // redeclare chain.
-      llvm::SmallVector<NamedDecl *, 4> Survivors;
-      for (NamedDecl *D : NamedDeclsToRemove) {
-        NamedDecl *Prev = Unmerger.findSurvivor(D);
-        Unmerger.Visit(D);
-        if (Prev)
-          Survivors.push_back(Prev);
-      }
-
-      if (LLVM_LIKELY(RemoveAll)) {
-        KeysToErase.push_back(Key);
-        for (NamedDecl *Prev : Survivors)
-          DeclsToRestore.emplace_back(Key, Prev);
-      } else {
-        for (NamedDecl *D : NamedDeclsToRemove)
-          List.remove(D);
-      }
-    }
-    for (DeclarationName Key : KeysToErase)
-      Map->erase(Key);
-    for (auto &[Key, Prev] : DeclsToRestore)
-      (*Map)[Key].addOrReplaceDecl(Prev);
-  }
-
-  // Check if we need to clean up the IdResolver chain.
-  auto RemoveFromIdResolver = [&](NamedDecl *D) {
-    if (D->getDeclName().getFETokenInfo() && !D->getLangOpts().ObjC &&
-        !D->getLangOpts().CPlusPlus)
-      S.IdResolver.RemoveDecl(D);
-  };
-
-  ExternCContextDecl *ECCD = S.getASTContext().getExternCContextDecl();
-  if (StoredDeclsMap *Map = ECCD->getPrimaryContext()->getLookupPtr()) {
-    for (auto &&[Key, List] : *Map) {
-      DeclContextLookupResult R = List.getLookupResult();
-      llvm::SmallVector<NamedDecl *, 4> NamedDeclsToRemove;
-      for (NamedDecl *D : R) {
-        // Implicitly generated C decl is not attached to the current TU but
-        // lexically attached to the recent TU, so we need to check the lexical
-        // context.
-        DeclContext *LDC = D->getLexicalDeclContext();
-        while (LDC && !isa<TranslationUnitDecl>(LDC))
-          LDC = LDC->getLexicalParent();
-        TranslationUnitDecl *TopTU = cast_or_null<TranslationUnitDecl>(LDC);
-        if (TopTU == MostRecentTU)
-          NamedDeclsToRemove.push_back(D);
-      }
-      for (NamedDecl *D : NamedDeclsToRemove) {
-        List.remove(D);
-        RemoveFromIdResolver(D);
-      }
-    }
-  }
-
-  for (Decl *D : MostRecentTU->decls()) {
-    auto *ND = dyn_cast<NamedDecl>(D);
-    if (!ND || ND->getDeclName().isEmpty())
-      continue;
-    RemoveFromIdResolver(ND);
-  }
+  ASTDeclUnmerger(S, MostRecentTU).Visit(MostRecentTU);
 
   // Lookup alone is not enough: the redeclaration chain still reaches these.
   withdrawMostRecentTU(MostRecentTU);
