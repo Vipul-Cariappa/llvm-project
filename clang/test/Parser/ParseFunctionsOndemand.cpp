@@ -447,6 +447,68 @@ __attribute__((used)) void nested_local_class_sees_enclosing_local_class() {
 }
 } // namespace LocalClassCases
 
+// The same, for a class local to a template function: the template parameter
+// scopes are re-entered along with the enclosing declarations.
+namespace LocalClassInTemplateCases {
+template <typename T>
+T sees_sibling_local_class() {
+  struct Helper {
+    T value() { return T(7); }
+  };
+  struct User {
+    T use() {
+      Helper h; // must still resolve 'Helper'
+      return h.value();
+    }
+  };
+
+  User u;
+  return u.use();
+}
+
+template <typename T>
+T sees_local_typedef_of_template_parameter() {
+  typedef T Alias;
+  struct S {
+    Alias f() { return Alias(3); }
+  };
+
+  S s;
+  return s.f();
+}
+
+template <typename T>
+T diagnoses_on_instantiation() {
+  struct S {
+    T f() {
+      undeclared_in_local_class_template(); // expected-error {{use of undeclared identifier 'undeclared_in_local_class_template'}}
+      return T();
+    }
+  };
+
+  S s;
+  return s.f();
+}
+
+// Never instantiated, so its local class bodies are never parsed and the
+// errors in them are never diagnosed.
+template <typename T>
+T never_instantiated() {
+  struct S {
+    T f() { undeclared_in_uninstantiated_local_class(); return T(); }
+  };
+
+  S s;
+  return s.f();
+}
+
+__attribute__((used)) int trigger_local_class_in_template() {
+  return sees_sibling_local_class<int>() +
+         sees_local_typedef_of_template_parameter<int>() +
+         diagnoses_on_instantiation<int>(); // expected-note {{in instantiation of function template specialization 'LocalClassInTemplateCases::diagnoses_on_instantiation<int>' requested here}}
+}
+} // namespace LocalClassInTemplateCases
+
 // A hidden friend defined inline in a class template is late-parsed on demand.
 // Its body is parsed in the complete-class context, so it must see members of
 // the enclosing class regardless of source order -- including members declared

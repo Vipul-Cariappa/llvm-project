@@ -34,9 +34,15 @@ int local_class() { struct Helper { int value() { return 20; } }; struct User { 
 auto r5 = printf("local = %d\n", local_class());
 // CHECK-NEXT: local = 22
 
+// A class local to a template function works the same way; its bodies are
+// parsed once per instantiation, with the template parameters back in scope.
+template <typename T> T local_class_in_template() { struct Helper { T value() { return T(20); } }; struct User { T use() { Helper h; return h.value() + T(2); } }; User u; return u.use(); }
+auto r6 = printf("local template = %d %.0f\n", local_class_in_template<int>(), local_class_in_template<double>());
+// CHECK-NEXT: local template = 22 22
+
 // The body of a function that is never used is never parsed, so the errors it
 // contains are never diagnosed.
 int never_used() { this_function_does_not_exist(); return 0; }
 
-auto r6 = printf("done\n");
+auto r7 = printf("done\n");
 // CHECK-NEXT: done
