@@ -3639,6 +3639,8 @@ public:
   class LocalDeclsReentryRAII {
     Sema &SemaRef;
     SmallVector<std::pair<Scope *, NamedDecl *>, 8> Reentered;
+    // TODO (7c2fd5a601952fa25659fd79fddc792572993ca2):
+    // Change Reentered to Map<Scope*, Vector<NamedDecl*>>
 
   public:
     explicit LocalDeclsReentryRAII(Sema &SemaRef) : SemaRef(SemaRef) {}

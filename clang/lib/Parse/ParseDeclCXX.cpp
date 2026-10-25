@@ -3570,7 +3570,7 @@ void Parser::ParseLateRecordDefinition(LateParsedRecord &LPR) {
 
   // Nor are the function scopes of whatever the parser was in the middle of
   // the scopes of this body.
-  Sema::FunctionScopesSwapRAII SavedFunctionScopes(Actions);
+  Sema::FunctionScopesSwapRAII SavedFunctionScopes(Actions); // TODO (a4b9d7f28d93e7ef22151585c5c44a8f86673188): Merge with ContextRAII?
 
   // The type may first be needed complete inside sizeof, decltype or a
   // noexcept operand. What the body declares belongs to the body, not to that
