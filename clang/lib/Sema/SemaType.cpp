@@ -9760,7 +9760,7 @@ bool Sema::RequireCompleteTypeImpl(SourceLocation Loc, QualType T,
              CTD = CTD->getInstantiatedFromMemberTemplate())
           ParseLateRecordDefinition(CTD->getTemplatedDecl());
       if (!T->isIncompleteType())
-        return RequireCompleteTypeImpl(Loc, T, Kind, Diagnoser);
+        return RequireCompleteTypeImpl(Loc, T, Kind, Diagnoser); // TODO (426a277e0a0587cd9f9ec3ee3e1328aaab4a70dc): Why recursive call?
     }
 
     // Give the external AST source a chance to complete the type.

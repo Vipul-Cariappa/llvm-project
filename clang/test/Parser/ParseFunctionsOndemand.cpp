@@ -421,6 +421,9 @@ __attribute__((used)) int local_class_cannot_capture_enclosing_local() {
     int f() {
       return enclosing_local; // expected-error {{reference to local variable 'enclosing_local' declared in enclosing function 'LocalClassCases::local_class_cannot_capture_enclosing_local'}}
     }
+    int g() {
+      return enclosing_local; // TODO (7c2fd5a601952fa25659fd79fddc792572993ca2): Should not cause an error
+    }
   };
 
   S s;
@@ -483,6 +486,10 @@ T diagnoses_on_instantiation() {
     T f() {
       undeclared_in_local_class_template(); // expected-error {{use of undeclared identifier 'undeclared_in_local_class_template'}}
       return T();
+    }
+    T g() {
+        undeclared_in_local_class_template(); // TODO (8207fbd7fed5b4b72d10092d775c496e8915d5a7): This should not cause any errors
+        return T();
     }
   };
 

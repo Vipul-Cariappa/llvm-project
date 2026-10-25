@@ -1583,6 +1583,8 @@ void Sema::LocalDeclsReentryRAII::reenter(Scope *S, DeclContext *DC) {
     auto *ND = dyn_cast<NamedDecl>(D);
     if (!ND || !ND->getDeclName() || S->isDeclScope(ND))
       continue;
+    // This looks too expensive (7c2fd5a601952fa25659fd79fddc792572993ca2)
+    // Can this be optimised anyway
     S->AddDecl(ND);
     SemaRef.IdResolver.AddDecl(ND);
     Reentered.emplace_back(S, ND);
