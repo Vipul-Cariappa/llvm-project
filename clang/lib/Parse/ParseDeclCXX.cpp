@@ -29,6 +29,7 @@
 #include "clang/Sema/Scope.h"
 #include "clang/Sema/SemaCodeCompletion.h"
 #include "clang/Sema/SemaHLSL.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/TimeProfiler.h"
@@ -3591,10 +3592,20 @@ void Parser::ParseLateRecordDefinition(LateParsedRecord &LPR) {
   Preprocessor::SuspendTokenCachingRAII SuspendCaching(PP);
 
   // Append the current token at the end of the new token stream so that it
-  // doesn't get lost.
-  LPR.Toks.push_back(Tok);
-  PP.EnterTokenStream(LPR.Toks, /*DisableMacroExpansion=*/true,
-                      /*IsReinject=*/true);
+  // doesn't get lost. The stream is handed over for the preprocessor to own,
+  // which releases the cached member-specification as soon as the TokenLexer
+  // is popped: a body is parsed once and the tokens are dead weight after it.
+  // Ownership has to move rather than the cache simply being cleared --
+  // EnterTokenStream(ArrayRef) keeps a bare pointer into the buffer, and the
+  // TokenLexer outlives this function, which is also why the caller's
+  // LateParsedRecord may not free them either.
+  unsigned NumToks = LPR.Toks.size() + 1;
+  auto Owned = std::make_unique<Token[]>(NumToks);
+  llvm::copy(LPR.Toks, Owned.get());
+  Owned[NumToks - 1] = Tok;
+  CachedTokens().swap(LPR.Toks);
+  PP.EnterTokenStream(std::move(Owned), NumToks,
+                      /*DisableMacroExpansion=*/true, /*IsReinject=*/true);
 
   // Consume the previously pushed token.
   ConsumeAnyToken(/*ConsumeCodeCompletionTok=*/true);

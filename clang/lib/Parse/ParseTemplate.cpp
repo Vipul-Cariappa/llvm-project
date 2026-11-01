@@ -20,6 +20,7 @@
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/ParsedTemplate.h"
 #include "clang/Sema/Scope.h"
+#include "llvm/ADT/STLExtras.h"
 using namespace clang;
 
 unsigned Parser::ReenterTemplateScopes(MultiParseScope &S, Decl *D) {
@@ -1491,8 +1492,27 @@ void Parser::ParseLateTemplatedFuncDef(LateParsedTemplate &LPT) {
 
   // Append the current token at the end of the new token stream so that it
   // doesn't get lost.
-  LPT.Toks.push_back(Tok);
-  PP.EnterTokenStream(LPT.Toks, true, /*IsReinject*/true);
+  if (getLangOpts().ParseFunctionsOnDemand) {
+    // A body is parsed once and never again, so the cached tokens are dead
+    // weight from here on -- and with on-demand parsing every function in
+    // every header has a set of them, which adds up to more than the AST they
+    // replace. Hand the stream to the preprocessor to own, and release the
+    // cache now rather than at the end of the session.
+    //
+    // Ownership has to move: EnterTokenStream(ArrayRef) keeps a bare pointer
+    // into the buffer, and the TokenLexer is still on the include stack when
+    // this function returns -- it is popped on the next Lex.
+    unsigned NumToks = LPT.Toks.size() + 1;
+    auto Owned = std::make_unique<Token[]>(NumToks);
+    llvm::copy(LPT.Toks, Owned.get());
+    Owned[NumToks - 1] = Tok;
+    CachedTokens().swap(LPT.Toks);
+    PP.EnterTokenStream(std::move(Owned), NumToks,
+                        /*DisableMacroExpansion=*/true, /*IsReinject=*/true);
+  } else {
+    LPT.Toks.push_back(Tok);
+    PP.EnterTokenStream(LPT.Toks, true, /*IsReinject*/ true);
+  }
 
   // Consume the previously pushed token.
   ConsumeAnyToken(/*ConsumeCodeCompletionTok=*/true);
